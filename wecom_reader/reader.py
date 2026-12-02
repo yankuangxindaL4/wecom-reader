@@ -207,7 +207,7 @@ class WeComReader:
             with tempfile.TemporaryDirectory(prefix='.refresh-', dir=output) as temporary:
                 staging = Path(temporary)
                 for name in changed:
-                    kind = build_database(Path(self._db_dir) / name, staging / name, keys)
+                    kind = build_database(Path(self._db_dir) / name, staging / name, keys, output / name)
                     counts[kind] += 1
                     with closing(connect_readonly(str(staging / name))) as conn:
                         try:
@@ -226,7 +226,8 @@ class WeComReader:
                     raise RuntimeError('Source changed during refresh; retry refresh (old snapshot preserved)')
                 now = time.time()
                 generation = uuid.uuid4().hex if changed or removed else manifest.get('generation', uuid.uuid4().hex)
-                with publish_files(staging, output, changed, removed):
+                with publish_files(staging, output, changed + [n + '.pages' for n in changed],
+                                   removed | {n + '.pages' for n in removed}):
                     write_json(output / self.MANIFEST, {
                         'account': self._account, 'db_dir': self._db_dir, 'files': before,
                         'checked_at': now, 'updated_at': now if changed or removed else manifest.get('updated_at', now),

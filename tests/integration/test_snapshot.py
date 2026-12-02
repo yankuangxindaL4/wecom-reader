@@ -26,6 +26,36 @@ class SnapshotTests(unittest.TestCase):
         self.reader.init()
         self.reader.refresh()
 
+    def test_reuse_pages_and_decrypt_one_changed_page(self):
+        from wecom_reader.snapshot import build_database, decrypt_page
+        plain = self.expected['session.db']
+        source = self.root / 'sample.db'
+        previous = self.root / 'previous.db'
+        source.write_bytes(encrypt_database(plain, self.key))
+        build_database(source, previous, [self.key])
+        changed = plain[:-1] + bytes([plain[-1] ^ 1])
+        source.write_bytes(encrypt_database(changed, self.key))
+        with patch('wecom_reader.snapshot.decrypt_page', wraps=decrypt_page) as decrypt:
+            output = self.root / 'next.db'
+            build_database(source, output, [self.key], previous)
+            self.assertEqual(output.read_bytes(), changed)
+            self.assertEqual([call.args[2] for call in decrypt.call_args_list],
+                             [len(plain) // 4096])
+
+    def test_rich_text_preserves_punctuation_and_marks_fallback(self):
+        from wecom_reader.db.message import _content_fields
+        body = b'--flag=$(x)'
+        def field(tag, value):
+            return bytes([tag, len(value)]) + value
+        rich = field(10, field(18, field(10, body)))
+        for kind in (0, 2):
+            result = _content_fields(rich, kind)
+            self.assertTrue(result['text_is_exact'])
+            self.assertEqual(result['content'], body.decode())
+        preview = _content_fields(rich[:-1], 2)
+        self.assertFalse(preview['text_is_exact'])
+        self.assertIsNone(preview['text'])
+
     @unittest.skipIf(sqlite3.sqlite_version_info < (3, 44, 0),
                      'Virtual-table integrity checks require SQLite 3.44+')
     def test_crm_missing_tokenizer_warns_and_publishes_without_changing_schema(self):
@@ -120,8 +150,8 @@ class SnapshotTests(unittest.TestCase):
         before = fingerprints(self.root / 'snapshot')
         # Whole seconds remain distinguishable on Windows filesystems.
         os.utime(self.source / 'session.db', ns=(1_000_000_000, 1_000_000_000))
-        def changing(source, output, keys):
-            result = build_database(source, output, keys)
+        def changing(source, output, keys, previous):
+            result = build_database(source, output, keys, previous)
             os.utime(source, ns=(2_000_000_000, 2_000_000_000))
             return result
         with patch('wecom_reader.reader.build_database', side_effect=changing):

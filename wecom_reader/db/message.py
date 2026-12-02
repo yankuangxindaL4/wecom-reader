@@ -12,6 +12,7 @@ import re
 import sqlite3
 from typing import Optional
 
+from ..parser.rich_text import decode_text
 from . import connect_readonly
 
 # Emoji bases, including supplementary symbols, flags and skin-tone modifiers.
@@ -96,6 +97,18 @@ def _parse_content(raw) -> str:
     return str(raw).strip()
 
 
+def _content_fields(raw, content_type):
+    text = None
+    if content_type in (0, 2):
+        if isinstance(raw, str):
+            text = raw
+        elif isinstance(raw, bytes):
+            text = decode_text(raw)
+    preview = text if text is not None else _parse_content(raw)
+    return {"content": preview, "text": text, "text_is_exact": text is not None,
+            "preview": preview}
+
+
 def get_messages(
     db_path: str,
     conversation_id: str,
@@ -160,7 +173,7 @@ def get_messages(
                 "type_name": MSG_TYPES.get(ct, f"type_{ct}"),
                 "send_time": row["send_time"],
                 "flag": row["flag"],
-                "content": _parse_content(row["content"]),
+                **_content_fields(row["content"], ct),
                 "from_app_id": row["from_app_id"],
             }
             messages.append(msg)
@@ -214,7 +227,7 @@ def search_messages(
                     "type_name": MSG_TYPES.get(ct, f"type_{ct}"),
                     "send_time": row["send_time"],
                     "flag": row["flag"],
-                    "content": _parse_content(row["content"]),
+                    **_content_fields(row["content"], ct),
                 })
 
         messages.sort(key=lambda m: m.get("sequence", 0), reverse=True)
