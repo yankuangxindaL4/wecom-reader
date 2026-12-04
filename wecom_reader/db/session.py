@@ -93,15 +93,3 @@ def _classify_session(cid: str) -> str:
     if cid.startswith("Y:"):
         return "system"
     return "other"
-
-
-def get_session_count(db_path: str) -> int:
-    """Get total number of sessions."""
-    conn = connect_readonly(db_path)
-    try:
-        if not _table_exists(conn, "conversation_table"):
-            return 0
-        row = conn.execute("SELECT COUNT(*) FROM conversation_table").fetchone()
-        return row[0] if row else 0
-    finally:
-        conn.close()

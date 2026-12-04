@@ -1,6 +1,6 @@
 # wecom-reader
 
-企业微信（WeCom）本地聊天记录读取工具。从 WXWork.exe 进程内存提取密钥，解密本地 SQLite 数据库，提供 CLI / Python 库 / Web UI（deprecated） 三种访问方式。
+企业微信（WeCom）本地聊天记录读取工具。从 WXWork.exe 进程内存提取密钥，解密本地 SQLite 数据库，可通过 CLI 搜索聊天记录。
 
 ## 原理
 
@@ -52,15 +52,12 @@ uvx --from . wecom-reader search "关键词"
 
 # 查看联系人
 uvx --from . wecom-reader contacts --keyword "张三"
-
-# 导出消息（最多最近 10,000 条，超出时提示截断）
-uvx --from . wecom-reader export R:12345 --output messages.json
 ```
 
 ### 密钥、账号与自动刷新
 
 - `init` 只从进程提取并验证密钥，不生成快照；成功后使该账号已有快照过期，失败不会覆盖已有密钥缓存。
-- `search`、`sessions`、`messages`、`contacts`、`group-members`、`export` 及对应 Python 查询首次使用时自动解密；之后 **5 分钟内直接读取快照**，超过间隔才检查源数据库及 WAL 的修改时间和大小，仅更新有变化的数据库。
+- `search`、`sessions`、`messages`、`contacts`、`group-members` 首次使用时自动解密；之后 **5 分钟内直接读取快照**，超过间隔才检查源数据库及 WAL 的修改时间和大小，仅更新有变化的数据库。
 - `refresh` 跳过 5 分钟间隔，立即检查更新；源数据未变化时无需重新解密，缺失的快照文件会重新生成。
 - 查询和 `refresh` 都不会读取进程内存；缓存密钥缺失或失效时会提示运行 `init`，因此企微关闭后仍可使用已缓存密钥解密。
 - 快照更新先在临时目录完成解密、WAL 合并和 SQLite 校验；源文件在构建期间发生变化或校验失败会报错并保留旧快照，不把失败记为刷新成功。
@@ -90,30 +87,6 @@ export WXWORK_DECRYPTED_DIR="/absolute/path/to/wxwork_decrypted"
 
 WAL 合并遵循 [SQLite WAL 格式](https://www.sqlite.org/fileformat2.html#walformat)，只应用校验通过且已提交的帧；加密 WAL 支持当前 wxSQLite3 AES-128 页格式及基于密文的校验和，不支持旧版基于明文校验和的 WAL 加密模式（参见 [SQLite3 Multiple Ciphers 说明](https://utelle.github.io/SQLite3MultipleCiphers/docs/architecture/arch_vfs/)）。未通过支持格式校验的加密 WAL 会报错，避免静默忽略新增消息。
 
-### Python 库
-
-```python
-from wecom_reader import WeComReader
-
-reader = WeComReader(db_dir="E:/WXWork/<account_id>/Data")
-reader.init()  # 仅提取、验证并缓存密钥
-# reader.refresh()  # 可选：立即刷新；查询也会按需刷新
-
-sessions = reader.list_sessions(limit=10)
-msgs = reader.get_messages("R:12345", limit=50)
-results = reader.search_messages("关键词")
-contacts = reader.contacts(keyword="张三")
-```
-
-### Web UI（deprecated）
-
-Web 服务已弃用，保留旧入口但不再维护或修复；请使用 CLI。
-
-```bash
-python -m wecom_reader.web --db-dir "E:\WXWork\<account_id>\Data"
-# 浏览器打开 http://127.0.0.1:8765
-```
-
 ## 数据库结构
 
 | 数据库 | 内容 | 大小 |
@@ -140,7 +113,6 @@ python -m wecom_reader.web --db-dir "E:\WXWork\<account_id>\Data"
 - Python >= 3.10
 - pycryptodomex >= 3.20（AES 解密）
 - click >= 8.0（CLI 框架）
-- flask >= 3.0（Web UI，可选）
 
 ## 致谢
 

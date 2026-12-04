@@ -234,21 +234,3 @@ def search_messages(
         return messages[:limit]
     finally:
         conn.close()
-
-
-def get_message_count(db_path: str, conversation_id: str) -> int:
-    """Get total message count for a conversation."""
-    conn = connect_readonly(db_path)
-    try:
-        total = 0
-        for table in MESSAGE_TABLES:
-            if not _table_exists(conn, table):
-                continue
-            row = conn.execute(
-                f'SELECT COUNT(*) FROM "{table}" WHERE conversation_id = ?',
-                (conversation_id,),
-            ).fetchone()
-            total += row[0] if row else 0
-        return total
-    finally:
-        conn.close()

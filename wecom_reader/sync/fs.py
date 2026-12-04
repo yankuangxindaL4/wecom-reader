@@ -1,13 +1,15 @@
-"""User-owned paths, account discovery and private atomic JSON storage."""
+"""OS filesystem primitives: user-owned paths, permissions, locks, and atomic writes."""
 
+from contextlib import contextmanager
 import csv
-import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
 
 
 def owner():
@@ -33,10 +35,6 @@ def default_root(kind):
 
 def key_directory():
     return Path(os.environ.get('WXWORK_KEY_DIR') or default_root('cache') / 'keys').expanduser().resolve()
-
-
-def account_id(source):
-    return hashlib.sha256(os.path.normcase(os.path.realpath(source)).encode()).hexdigest()[:24]
 
 
 def private_directory(path):
@@ -99,39 +97,75 @@ def write_json(path, value):
             os.unlink(temporary)
 
 
-def activity(source):
-    source = Path(source)
-    times = [p.stat().st_mtime_ns for p in (source / 'session.db', source / 'session.db-wal') if p.is_file()]
-    if not times:
-        times = [p.stat().st_mtime_ns for p in source.glob('*.db') if p.is_file()]
-    return max(times, default=0)
+@contextmanager
+def snapshot_lock(directory):
+    path = Path(directory) / '.refresh.lock'
+    if path.is_symlink():
+        raise ValueError('Refusing symlink snapshot lock')
+    with path.open('a+b') as stream:
+        if os.name == 'nt':
+            import msvcrt
+            stream.seek(0, 2)
+            if stream.tell() == 0:
+                stream.write(b'0')
+                stream.flush()
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError('Timed out waiting for snapshot refresh')
+                    time.sleep(0.1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def accounts(key_dir):
-    """Discover local accounts plus explicitly initialized source directories."""
-    _, _, home = owner()
-    profile = Path(os.environ.get('USERPROFILE') or home)
-    sources = {str(p.resolve()) for p in (profile / 'Documents/WXWork').glob('*/Data') if p.is_dir()}
-    for path in Path(key_dir).glob('*.json'):
-        record = read_json(path)
-        source = record.get('db_dir')
-        if isinstance(source, str):
-            sources.add(os.path.realpath(source))
-    return [{'account': account_id(p), 'db_dir': p, 'activity': activity(p)} for p in sources]
-
-
-def select_source(db_dir, key_dir, account=None):
-    if db_dir:
-        source = os.path.realpath(os.path.expanduser(db_dir))
-        if account and account != account_id(source):
-            raise ValueError('--account does not match --db-dir')
-        return source
-    candidates = accounts(key_dir)
-    if account:
-        candidates = [r for r in candidates if r['account'] == account]
-        if not candidates:
-            raise ValueError('Unknown account; run status to list accounts')
-    else:
-        candidates = [r for r in candidates if os.path.isdir(r['db_dir'])]
-    selected = max(candidates, key=lambda r: (r['activity'], r['account']), default=None)
-    return selected['db_dir'] if selected else None
+@contextmanager
+def publish_files(staging, output, changed, removed):
+    """Restore old files if publishing any database or its metadata fails."""
+    applied = []
+    uid, gid, _ = owner()
+    with tempfile.TemporaryDirectory(prefix='.rollback-', dir=output) as temporary:
+        backup = Path(temporary)
+        for name in set(changed) | set(removed):
+            target = output / name
+            if output.resolve() not in target.resolve().parents or target.is_symlink():
+                raise RuntimeError('Snapshot path escapes output directory or is a symlink')
+            private_directory(target.parent)
+            if target.exists():
+                saved = backup / name
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(target, saved)
+                except OSError:
+                    shutil.copy2(target, saved)
+        try:
+            for name in changed:
+                if uid is not None:
+                    os.chown(staging / name, uid, gid)
+                os.replace(staging / name, output / name)
+                applied.append(name)
+            for name in removed:
+                (output / name).unlink(missing_ok=True)
+                applied.append(name)
+            yield
+        except BaseException:
+            for name in reversed(applied):
+                saved = backup / name
+                if saved.exists():
+                    os.replace(saved, output / name)
+                else:
+                    (output / name).unlink(missing_ok=True)
+            raise

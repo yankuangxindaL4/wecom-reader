@@ -12,11 +12,6 @@ dependencies = [
     "click>=8.0",
 ]
 
-[project.optional-dependencies]
-mcp = ["mcp>=1.0"]
-rich = ["rich>=13.0"]
-all = ["mcp>=1.0", "rich>=13.0"]
-
 [project.scripts]
 wecom-reader = "wecom_reader.cli:main"
 

@@ -3,8 +3,6 @@
 Run with: uv run --no-project --with pycryptodomex python -m unittest discover -s tests/integration -v
 """
 from contextlib import closing, contextmanager
-import csv
-import io
 import json
 import os
 from pathlib import Path
@@ -438,48 +436,6 @@ class IntegrationTests(unittest.TestCase):
         report, _ = self.cli('search', '🙂', '--session', 'R:emoji')
         self.assertEqual(report['count'], 2)
         self.assertTrue(all('🙂' in message['content'] for message in report['results']))
-
-    def test_export_warns_only_when_messages_are_omitted(self):
-        self.snapshot.mkdir()
-        for name, data in self.expected.items():
-            (self.snapshot / name).write_bytes(data)
-        with closing(sqlite3.connect(self.snapshot / 'message.db')) as conn, conn:
-            conn.execute('DELETE FROM message_table')
-            conn.executemany("INSERT INTO message_table VALUES (?,0,?,2,'R:export',0,?,0,'hello',0)",
-                             ((number, number, number) for number in range(1, 10002)))
-        exported, result = self.cli('export', 'R:export')
-        self.assertEqual(len(exported), 10000)
-        self.assertEqual(exported[-1]['message_id'], 2)
-        self.assertIn('truncated', result.stderr)
-        self.assertIn('10,000', result.stderr)
-        path = self.root / 'limited.csv'
-        report, result = self.cli('export', 'R:export', '--format', 'csv', '--output', path)
-        self.assertEqual(report['count'], 10000)
-        self.assertIn('truncated', result.stderr)
-        with path.open(encoding='utf-8', newline='') as file:
-            self.assertEqual(len(list(csv.DictReader(file))), 10000)
-        with closing(sqlite3.connect(self.snapshot / 'message.db')) as conn, conn:
-            conn.execute('DELETE FROM message_table WHERE message_id=10001')
-        exported, result = self.cli('export', 'R:export')
-        self.assertEqual(len(exported), 10000)
-        self.assertNotIn('truncated', result.stderr)
-        with closing(sqlite3.connect(self.snapshot / 'message.db')) as conn, conn:
-            conn.execute('DELETE FROM message_table WHERE message_id=10000')
-        exported, result = self.cli('export', 'R:export')
-        self.assertEqual(len(exported), 9999)
-        self.assertNotIn('truncated', result.stderr)
-
-    def test_exports_are_readable_json_and_csv(self):
-        self.initialize()
-        exported, _ = self.cli('export', 'R:1')
-        self.assertEqual(len(exported), 13)
-        text, _ = self.cli('export', 'R:1', '--format', 'csv', parse=False)
-        self.assertEqual(len(list(csv.DictReader(io.StringIO(text)))), 13)
-        path = self.root / 'export.json'
-        report, _ = self.cli('export', 'R:1', '--output', path)
-        self.assertTrue(report['success'])
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), exported)
-
 
 if __name__ == '__main__':
     unittest.main()

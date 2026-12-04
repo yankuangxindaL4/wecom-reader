@@ -1,49 +1,12 @@
-"""Build standalone snapshots without writing to the source database or WAL."""
+"""Build standalone SQLite snapshots without writing to the source database or WAL."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import struct
-import time
 
-from .crypto.decrypt import PAGE_SZ, decrypt_page, is_plain_sqlite, verify_key
-
-
-@contextmanager
-def snapshot_lock(directory):
-    path = Path(directory) / '.refresh.lock'
-    if path.is_symlink():
-        raise ValueError('Refusing symlink snapshot lock')
-    with path.open('a+b') as stream:
-        if os.name == 'nt':
-            import msvcrt
-            stream.seek(0, 2)
-            if stream.tell() == 0:
-                stream.write(b'0')
-                stream.flush()
-            deadline = time.monotonic() + 120
-            while True:
-                try:
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError('Timed out waiting for snapshot refresh')
-                    time.sleep(0.1)
-        else:
-            import fcntl
-            fcntl.flock(stream, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == 'nt':
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+from ..crypto.decrypt import PAGE_SZ, decrypt_page, is_plain_sqlite, verify_key
 
 
 def fingerprints(source):
@@ -112,8 +75,6 @@ def committed_wal(stream, key):
 
 
 def build_database(source, output, keys, previous=None):
-    from contextlib import ExitStack
-
     output.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         main = stack.enter_context(source.open('rb'))
@@ -161,45 +122,3 @@ def build_database(source, output, keys, previous=None):
         if not key:
             target.truncate(length)
     return 'decrypted' if key else 'copied'
-
-
-@contextmanager
-def publish_files(staging, output, changed, removed):
-    """Restore old files if publishing any database or its metadata fails."""
-    import tempfile
-    from .storage import owner, private_directory
-
-    applied = []
-    uid, gid, _ = owner()
-    with tempfile.TemporaryDirectory(prefix='.rollback-', dir=output) as temporary:
-        backup = Path(temporary)
-        for name in set(changed) | set(removed):
-            target = output / name
-            if output.resolve() not in target.resolve().parents or target.is_symlink():
-                raise RuntimeError('Snapshot path escapes output directory or is a symlink')
-            private_directory(target.parent)
-            if target.exists():
-                saved = backup / name
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.link(target, saved)
-                except OSError:
-                    shutil.copy2(target, saved)
-        try:
-            for name in changed:
-                if uid is not None:
-                    os.chown(staging / name, uid, gid)
-                os.replace(staging / name, output / name)
-                applied.append(name)
-            for name in removed:
-                (output / name).unlink(missing_ok=True)
-                applied.append(name)
-            yield
-        except BaseException:
-            for name in reversed(applied):
-                saved = backup / name
-                if saved.exists():
-                    os.replace(saved, output / name)
-                else:
-                    (output / name).unlink(missing_ok=True)
-            raise

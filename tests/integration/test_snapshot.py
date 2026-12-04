@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from fixtures import create_source, encrypt_database, fingerprints
-from wecom_reader import WeComReader
-from wecom_reader import storage
+from wecom_reader.reader import WeComReader
+from wecom_reader.sync import fs
 
 
 class SnapshotTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class SnapshotTests(unittest.TestCase):
         self.reader.refresh()
 
     def test_reuse_pages_and_decrypt_one_changed_page(self):
-        from wecom_reader.snapshot import build_database, decrypt_page
+        from wecom_reader.sync.snapshot import build_database, decrypt_page
         plain = self.expected['session.db']
         source = self.root / 'sample.db'
         previous = self.root / 'previous.db'
@@ -35,7 +35,7 @@ class SnapshotTests(unittest.TestCase):
         build_database(source, previous, [self.key])
         changed = plain[:-1] + bytes([plain[-1] ^ 1])
         source.write_bytes(encrypt_database(changed, self.key))
-        with patch('wecom_reader.snapshot.decrypt_page', wraps=decrypt_page) as decrypt:
+        with patch('wecom_reader.sync.snapshot.decrypt_page', wraps=decrypt_page) as decrypt:
             output = self.root / 'next.db'
             build_database(source, output, [self.key], previous)
             self.assertEqual(output.read_bytes(), changed)
@@ -87,7 +87,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(fingerprints(self.root / 'snapshot'), snapshot_before)
             self.assertEqual(fingerprints(self.source), before)
             return
-        with self.assertLogs('wecom_reader.reader', level='WARNING') as logs:
+        with self.assertLogs('wecom_reader.sync.store', level='WARNING') as logs:
             report = self.reader.refresh()
         self.assertTrue(report['success'])
         self.assertEqual(report['updated'], 1)
@@ -106,8 +106,8 @@ class SnapshotTests(unittest.TestCase):
             conn = Mock()
             conn.execute.side_effect = sqlite3.OperationalError('no such tokenizer: fts5word')
             return conn
-        with patch('wecom_reader.reader.connect_readonly', side_effect=connect):
-            with self.assertLogs('wecom_reader.reader', level='WARNING') as logs:
+        with patch('wecom_reader.sync.store.connect_readonly', side_effect=connect):
+            with self.assertLogs('wecom_reader.sync.store', level='WARNING') as logs:
                 report = self.reader.refresh()
         self.assertTrue(report['success'])
         self.assertIn('not been fully validated', logs.output[0])
@@ -140,13 +140,13 @@ class SnapshotTests(unittest.TestCase):
                     else:
                         conn.execute.return_value.fetchall.return_value = failure
                     return conn
-                with patch('wecom_reader.reader.connect_readonly', side_effect=connect):
+                with patch('wecom_reader.sync.store.connect_readonly', side_effect=connect):
                     with self.assertRaises((sqlite3.Error, RuntimeError)):
                         self.reader.refresh()
                 self.assertEqual(fingerprints(self.root / 'snapshot'), before)
 
     def test_source_changes_during_build_preserve_snapshot(self):
-        from wecom_reader.snapshot import build_database
+        from wecom_reader.sync.snapshot import build_database
         before = fingerprints(self.root / 'snapshot')
         # Whole seconds remain distinguishable on Windows filesystems.
         os.utime(self.source / 'session.db', ns=(1_000_000_000, 1_000_000_000))
@@ -154,7 +154,7 @@ class SnapshotTests(unittest.TestCase):
             result = build_database(source, output, keys, previous)
             os.utime(source, ns=(2_000_000_000, 2_000_000_000))
             return result
-        with patch('wecom_reader.reader.build_database', side_effect=changing):
+        with patch('wecom_reader.sync.store.build_database', side_effect=changing):
             with self.assertRaisesRegex(RuntimeError, 'Source changed'):
                 self.reader.refresh()
         self.assertEqual(fingerprints(self.root / 'snapshot'), before)
@@ -162,7 +162,7 @@ class SnapshotTests(unittest.TestCase):
     def test_metadata_write_failure_rolls_back_published_files(self):
         before = fingerprints(self.root / 'snapshot')
         (self.source / 'plain.db').write_bytes(self.expected['session.db'])
-        with patch('wecom_reader.reader.write_json', side_effect=OSError('disk full')):
+        with patch('wecom_reader.sync.store.write_json', side_effect=OSError('disk full')):
             with self.assertRaisesRegex(OSError, 'disk full'):
                 self.reader.refresh()
         self.assertEqual(fingerprints(self.root / 'snapshot'), before)
@@ -176,7 +176,7 @@ class SnapshotTests(unittest.TestCase):
             conn.execute("UPDATE conversation_table SET name='Expired update' WHERE id='R:1'")
         (self.source / 'session.db').write_bytes(encrypt_database(plain.read_bytes(), self.key))
         self.assertFalse(self.reader.list_sessions(keyword='Expired update'))
-        with patch.object(self.reader, 'FRESHNESS_SECONDS', 0), patch('wecom_reader.reader.extract_key', side_effect=AssertionError('must not scan')):
+        with patch.object(self.reader._store, 'FRESHNESS_SECONDS', 0), patch('wecom_reader.sync.store.extract_key', side_effect=AssertionError('must not scan')):
             self.assertEqual(len(self.reader.list_sessions(keyword='Expired update')), 1)
 
     def test_removed_source_database_is_removed_from_snapshot(self):
@@ -189,12 +189,12 @@ class SnapshotTests(unittest.TestCase):
     def test_sudo_defaults_use_invoking_home_and_chown_created_files(self):
         home = self.root / 'invoking-user'
         home.mkdir()
-        with patch('wecom_reader.storage.owner', return_value=(1234, 2345, home)), patch('wecom_reader.storage.os.chown') as chown:
+        with patch('wecom_reader.sync.fs.owner', return_value=(1234, 2345, home)), patch('wecom_reader.sync.fs.os.chown') as chown:
             with patch.dict(os.environ, {'XDG_CACHE_HOME': '/root/cache', 'XDG_DATA_HOME': '/root/data'}):
-                self.assertEqual(storage.default_root('cache'), home / '.cache/wecom-reader')
-                self.assertEqual(storage.default_root('data'), home / '.local/share/wecom-reader')
+                self.assertEqual(fs.default_root('cache'), home / '.cache/wecom-reader')
+                self.assertEqual(fs.default_root('data'), home / '.local/share/wecom-reader')
             path = home / 'keys/account.json'
-            storage.write_json(path, {'keys': []})
+            fs.write_json(path, {'keys': []})
             self.assertTrue(path.exists())
             self.assertTrue(chown.called)
             self.assertTrue(all(call.args[1:] == (1234, 2345) for call in chown.call_args_list))
